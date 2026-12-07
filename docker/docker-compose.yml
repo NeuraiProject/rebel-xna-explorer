@@ -4,9 +4,12 @@ services:
       context: ./node
       dockerfile: Dockerfile
       args:
-        BRANCH: DePIN-Test
-        # Pinned so rebuilds are reproducible; it must match NEURAI_EXPECTED_GENESIS below.
-        SOURCE_COMMIT: "${NODE_SOURCE_COMMIT:-7f1773e538c210212441bd723eb8ea3ba99a00ef}"
+        BRANCH: "${NODE_BRANCH:-DePIN-Test}"
+        # Empty: the latest commit of BRANCH. Every `docker compose up -d --build`
+        # checks the branch and rebuilds the node only when it has a new commit.
+        # Set it to a commit to pin the node instead. Either way the chain must
+        # keep matching NEURAI_EXPECTED_GENESIS below.
+        SOURCE_COMMIT: "${NODE_SOURCE_COMMIT:-}"
     container_name: neurai-testnet-node
     restart: unless-stopped
 
@@ -74,11 +77,14 @@ services:
 
   wallet-services:
     build:
-      # Keep the Compose context local; the Dockerfile fetches the pinned sources.
+      # Keep the Compose context local; the Dockerfile fetches the sources.
       context: ./wallet-services
       dockerfile: Dockerfile
       args:
-        SOURCE_COMMIT: "${WALLET_SERVICES_SOURCE_COMMIT:-892278f4e3cde2c1397abceea3fbbfac1eec5935}"
+        BRANCH: "${WALLET_SERVICES_BRANCH:-main}"
+        # Empty: the latest commit of BRANCH, rebuilt only when it has a new
+        # commit. A full 40-character lowercase commit pins it instead.
+        SOURCE_COMMIT: "${WALLET_SERVICES_SOURCE_COMMIT:-}"
     container_name: neurai-testnet-wallet-services
     restart: unless-stopped
 

@@ -44,12 +44,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /root
 
-# Commit of BRANCH to build. Empty = branch head at the time of the first
-# build; Docker caches that layer, so later commits never arrive. Pin it.
+# Commit of BRANCH to build. Empty = the branch head at build time.
 ARG SOURCE_COMMIT=
-RUN git clone --branch ${BRANCH} --single-branch \
+
+# The branch head as GitHub reports it now. Docker downloads this small file
+# on every build and keeps the cached clone (and everything after it) only
+# while its content is unchanged, so a new commit on BRANCH always triggers a
+# rebuild, and an unchanged branch rebuilds nothing. Without it the clone
+# layer would stay cached forever and later commits would never arrive.
+ADD https://api.github.com/repos/NeuraiProject/Neurai/git/refs/heads/${BRANCH} /root/branch-head.json
+
+# Builds exactly the commit in that file (or SOURCE_COMMIT when set), not
+# whatever the branch points to a moment later.
+RUN HEAD_COMMIT=$(sed -n 's/.*"sha": *"\([0-9a-f]\{40\}\)".*/\1/p' /root/branch-head.json | head -n 1) \
+ && COMMIT="${SOURCE_COMMIT:-$HEAD_COMMIT}" \
+ && if [ -z "${COMMIT}" ]; then echo "Cannot resolve the head of ${BRANCH}:" >&2; cat /root/branch-head.json >&2; exit 1; fi \
+ && git clone --branch ${BRANCH} --single-branch \
     https://github.com/NeuraiProject/Neurai.git \
- && if [ -n "${SOURCE_COMMIT}" ]; then git -C Neurai checkout --detach "${SOURCE_COMMIT}"; fi
+ && git -C Neurai checkout --detach "${COMMIT}" \
+ && git -C Neurai log -1 --format='Building Neurai %H (%cs): %s'
 
 WORKDIR /root/Neurai/depends
 

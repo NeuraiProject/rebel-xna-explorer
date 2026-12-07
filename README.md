@@ -205,19 +205,24 @@ What each image is built from:
 
 - `explorer`: this checkout (build context is the repo root), so local
   changes are what runs. Dependencies come from `package-lock.json` (`npm ci`).
-- `neuraid`: branch `DePIN-Test` of NeuraiProject/Neurai at the pinned
-  `NODE_SOURCE_COMMIT`.
-- `wallet-services`: NeuraiProject/neurai-wallet-services at the pinned
-  `WALLET_SERVICES_SOURCE_COMMIT`. Its local Dockerfile fetches and verifies
-  that full, 40-character lowercase commit during the build. Git is kept out
-  of the runtime image; dependency installation and the entrypoint follow
-  the upstream Dockerfile. When changing the commit, check whether that
-  upstream Dockerfile also needs a runtime or dependency update here.
+- `neuraid`: the latest commit of branch `NODE_BRANCH` (default
+  `DePIN-Test`) of NeuraiProject/Neurai, or `NODE_SOURCE_COMMIT` when set.
+- `wallet-services`: the latest commit of branch `WALLET_SERVICES_BRANCH`
+  (default `main`) of NeuraiProject/neurai-wallet-services, or
+  `WALLET_SERVICES_SOURCE_COMMIT` (a full, 40-character lowercase commit)
+  when set. Its local Dockerfile fetches and verifies that commit during the
+  build and records it in `/app/.source-revision`. Git is kept out of the
+  runtime image; dependency installation and the entrypoint follow the
+  upstream Dockerfile. If upstream changes its runtime or dependencies, this
+  Dockerfile needs the same update.
 
-The node and wallet-services are pinned on purpose: Docker caches the layer that
-fetches the sources, so following a branch would keep whatever commit the
-first build saw. To update them, change the commit in `docker/.env` and run
-`docker compose up -d --build`.
+Both follow their branch: each build downloads the branch head from the
+GitHub API (`api.github.com`, a few hundred bytes) and builds exactly that
+commit. Docker keeps the cached image while the head is unchanged, so
+`docker compose up -d --build` rebuilds a service only after a new commit on
+its branch (for the node, a full build, dependencies included). To pin one
+instead, set `NODE_SOURCE_COMMIT` or `WALLET_SERVICES_SOURCE_COMMIT` in
+`docker/.env`.
 
 All Compose build contexts are local folders. This also works with KudeCP's
 Compose validation: select `docker/docker-compose.yml` and enter the values
@@ -298,8 +303,9 @@ other variable is described in the neurai-wallet-services README.
 
 **Shared values** (`docker/.env`, see `docker/.env.example`): `NODE_RPC_USER`
 and `NODE_RPC_PASSWORD` (used by both the node and wallet-services),
-`EXPLORER_RPC_KEY`, and `NODE_SOURCE_COMMIT` and
-`WALLET_SERVICES_SOURCE_COMMIT` (pinned sources).
+`EXPLORER_RPC_KEY`, and the sources: `NODE_BRANCH` and `NODE_SOURCE_COMMIT`,
+`WALLET_SERVICES_BRANCH` and `WALLET_SERVICES_SOURCE_COMMIT` (an empty commit
+follows the branch).
 
 The node's build stage extracts dependency archives with
 `TAR_OPTIONS=--no-same-owner`. Source files keep the builder's ownership instead

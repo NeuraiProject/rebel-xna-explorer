@@ -257,9 +257,10 @@ start automatically.
   forwards whitelisted methods). The explorer reaches it over the Docker
   network. To offer it as a public RPC, publish it as `"19999:19999"`: other
   clients get the per-IP limits and the public whitelist.
-- Node P2P:    port `19100` (testnet), not published: the node accepts no
-  inbound peers (`NEURAI_LISTEN=0`). Set `NEURAI_LISTEN=1` and uncomment the
-  port to accept them.
+- Node P2P:    port `19100` (testnet), on the host loopback only, and the
+  node accepts no inbound peers (`NODE_LISTEN=0`): enough for an explorer.
+  A miner or a node others connect to needs `NODE_LISTEN=1` and
+  `NODE_P2P_BIND=0.0.0.0` in `docker/.env`, then `docker compose up -d`.
 - Node RPC:    http://127.0.0.1:19101 (host loopback only; wallet-services
   reaches the node over the Docker network). Do not publish it on `0.0.0.0`: Docker
   bypasses host firewalls such as ufw, and this is the node's full RPC.
@@ -303,7 +304,8 @@ other variable is described in the neurai-wallet-services README.
 
 **Shared values** (`docker/.env`, see `docker/.env.example`): `NODE_RPC_USER`
 and `NODE_RPC_PASSWORD` (used by both the node and wallet-services),
-`EXPLORER_RPC_KEY`, and the sources: `NODE_BRANCH` and `NODE_SOURCE_COMMIT`,
+`EXPLORER_RPC_KEY`, the node's P2P (`NODE_LISTEN`, `NODE_P2P_BIND`), and the
+sources: `NODE_BRANCH` and `NODE_SOURCE_COMMIT`,
 `WALLET_SERVICES_BRANCH` and `WALLET_SERVICES_SOURCE_COMMIT` (an empty commit
 follows the branch).
 

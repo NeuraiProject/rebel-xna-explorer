@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-//No config file and no node: only the asset reads below are answered
+//No config file and no node: only the reads below are answered
 vi.mock("./getConfig.js", () => ({
   default: () => ({ neurai_url: "http://127.0.0.1:9/rpc", neurai_username: "test", neurai_password: "test" }),
 }));
@@ -10,7 +10,22 @@ vi.mock("./blockchain.js", async (importOriginal) => {
     ...original,
     default: {
       ...original.default,
+      getBestBlockHash: vi.fn(),
+      getBlock: vi.fn(),
+      getBlockHash: vi.fn(),
+      getBlockHeaderByHeight: vi.fn(),
+      getTransaction: vi.fn(),
+      getSpentInfo: vi.fn(async () => null),
+      getMempoolInfo: vi.fn(async () => ({ size: 0, bytes: 0 })),
+      getRawMempoolVerbose: vi.fn(async () => ({})),
+      validateAddress: vi.fn(),
+      getAddressMempool: vi.fn(async () => []),
+      getAddressBalances: vi.fn(async () => []),
+      getAddressDeltas: vi.fn(async () => []),
+      getAddressDeltasBetween: vi.fn(),
+      getAddressUTXOs: vi.fn(async () => []),
       getAssetData: vi.fn(),
+      getAssetListing: vi.fn(async () => null),
       listAssetsVerbose: vi.fn(async () => ({})),
       getAddressesByAsset: vi.fn(),
       listAssetNames: vi.fn(),
@@ -19,7 +34,39 @@ vi.mock("./blockchain.js", async (importOriginal) => {
 });
 
 import blockchain from "./blockchain.js";
-import { getAssetDetail } from "./explorer.js";
+import {
+  BadRequestError,
+  getAddressHistory,
+  getAddressSummary,
+  getAddressUtxos,
+  getAssetDetail,
+  getAssetHolders,
+  getMempool,
+  getTransactionDetail,
+} from "./explorer.js";
+
+/*
+  The chain the mocked node follows. The explorer asks for the tip at most
+  every 3 s: a new block moves the (fake) clock past that.
+*/
+const chain = { hash: "tip-1", height: 10 };
+function newBlock() {
+  chain.height++;
+  chain.hash = "tip-" + chain.height;
+  vi.setSystemTime(Date.now() + 4000);
+}
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+});
+afterAll(() => {
+  vi.useRealTimers();
+});
+beforeEach(() => {
+  blockchain.getBestBlockHash.mockImplementation(async () => chain.hash);
+  blockchain.getBlock.mockImplementation(async (hash) => ({ hash, height: Number(hash.split("-")[1]), time: 1, tx: [] }));
+  blockchain.getBlockHash.mockImplementation(async (height) => "tip-" + height);
+  blockchain.validateAddress.mockImplementation(async (text) => text.startsWith("t"));
+});
 
 //What getAddressesByAsset throws for the node's string answers, and what the
 //RPC library rejects with when wallet-services refuses a read
@@ -89,5 +136,120 @@ describe("getAssetDetail: parts that could not be read", () => {
     expect(detail.subAssets).toBe(null);
     expect(detail.uniques).toEqual([]);
     expect(detail.unavailable).toEqual(["subAssets"]);
+  });
+});
+
+function transaction(txid, blockhash) {
+  return {
+    txid,
+    hash: txid,
+    size: 200,
+    vsize: 200,
+    vin: [{ txid: "aa".repeat(32), vout: 0, value: 2, address: "tFrom" }],
+    vout: [{ n: 0, value: 1, scriptPubKey: { type: "pubkeyhash", address: "tTo" } }],
+    ...(blockhash ? { blockhash, height: chain.height, blocktime: 1 } : {}),
+  };
+}
+
+describe("transactions are read again only when they can have changed", () => {
+  it("an unconfirmed transaction is kept until the next block", async () => {
+    const txid = "01".repeat(32);
+    blockchain.getRawMempoolVerbose.mockImplementation(async () => ({ [txid]: { time: 1, size: 200, fee: 0.001 } }));
+    blockchain.getTransaction.mockImplementation(async (id) => transaction(id));
+    blockchain.getTransaction.mockClear();
+
+    expect((await getMempool({ limit: 10 })).items.map((item) => item.txid)).toEqual([txid]);
+    //Past the mempool list's 5 s, same block
+    vi.setSystemTime(Date.now() + 6000);
+    await getMempool({ limit: 10 });
+    expect(blockchain.getTransaction).toHaveBeenCalledTimes(1);
+
+    newBlock();
+    await getMempool({ limit: 10 });
+    expect(blockchain.getTransaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("a confirmed transaction is read once, whatever the blocks after it", async () => {
+    const txid = "02".repeat(32);
+    blockchain.getTransaction.mockImplementation(async (id) => transaction(id, "tip-" + chain.height));
+    blockchain.getTransaction.mockClear();
+    await getTransactionDetail(txid);
+    newBlock();
+    const detail = await getTransactionDetail(txid);
+    expect(detail.pending).toBe(false);
+    expect(blockchain.getTransaction).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("assets", () => {
+  beforeEach(() => {
+    blockchain.getAssetData.mockImplementation(async (name) => asset(name));
+    blockchain.listAssetNames.mockImplementation(async () => []);
+  });
+
+  it("an asset page reads its own listing, and its holder pages read nothing more", async () => {
+    blockchain.getAddressesByAsset.mockImplementation(async () => ({ tHolder: 5 }));
+    blockchain.getAssetListing.mockImplementation(async (name) => ({ name, block_height: 7, blockhash: null }));
+    for (const fn of [blockchain.getAssetData, blockchain.getAssetListing, blockchain.listAssetNames, blockchain.listAssetsVerbose]) {
+      fn.mockClear();
+    }
+
+    const detail = await getAssetDetail("GOLD");
+    expect(detail.height).toBe(7);
+    await getAssetHolders("GOLD", { page: 1 });
+    await getAssetHolders("GOLD", { page: 2 });
+    expect(blockchain.listAssetsVerbose).not.toHaveBeenCalled();
+    expect(blockchain.getAssetData).toHaveBeenCalledTimes(1);
+    expect(blockchain.getAssetListing).toHaveBeenCalledTimes(1);
+    expect(blockchain.listAssetNames).toHaveBeenCalledTimes(2);
+
+    newBlock();
+    await getAssetDetail("GOLD");
+    expect(blockchain.getAssetData).toHaveBeenCalledTimes(2);
+  });
+
+  it("holders past the node's 50000 per call are read page by page", async () => {
+    const first = Object.fromEntries(Array.from({ length: 50000 }, (_, i) => ["tHolder" + i, 1]));
+    blockchain.getAddressesByAsset.mockImplementation(async (name, count, start) => {
+      if (name !== "CROWD") return {};
+      if (start === 0) return first;
+      if (start === 50000) return { tLast1: 3, tLast2: 2 };
+      return {};
+    });
+    const holders = await getAssetHolders("CROWD", { page: 1, size: 2 });
+    expect(holders.total).toBe(50002);
+    expect(holders.items.map((item) => item.address)).toEqual(["tLast1", "tLast2"]);
+  });
+});
+
+describe("addresses", () => {
+  it("a text is validated once", async () => {
+    blockchain.validateAddress.mockClear();
+    await getAddressUtxos("tOnce", { page: 1 });
+    await getAddressUtxos("tOnce", { page: 1 });
+    expect(blockchain.validateAddress).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failed validation is an error, not an invalid address, and is asked again", async () => {
+    blockchain.validateAddress.mockImplementation(async () => {
+      throw new Error("rate limit exceeded");
+    });
+    const failure = await getAddressUtxos("tBusy", { page: 1 }).catch((e) => e);
+    expect(failure).not.toBeInstanceOf(BadRequestError);
+    expect(failure.message).toBe("rate limit exceeded");
+
+    blockchain.validateAddress.mockImplementation(async (text) => text.startsWith("t"));
+    await expect(getAddressUtxos("tBusy", { page: 1 })).resolves.toMatchObject({ total: 0 });
+    await expect(getAddressUtxos("Nope", { page: 1 })).rejects.toThrow(BadRequestError);
+  });
+
+  it("the summary, history and chart of one page share one mempool read", async () => {
+    blockchain.getAddressMempool.mockClear();
+    await Promise.all([
+      getAddressSummary("tPage"),
+      getAddressHistory("tPage", { page: 1 }),
+      getAddressHistory("tPage", { page: 1, size: 1 }),
+    ]);
+    expect(blockchain.getAddressMempool).toHaveBeenCalledTimes(1);
   });
 });

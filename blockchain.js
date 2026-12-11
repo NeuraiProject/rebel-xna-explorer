@@ -215,8 +215,17 @@ export function listAssetsVerbose(pattern = "*", count, start) {
 export function listAssetNames(pattern) {
   return rpc(methods.listassets, [pattern, false]);
 }
-export async function getAddressesByAsset(name) {
-  const addresses = await rpc(methods.listaddressesbyasset, [name]);
+//One asset's listing (its block_height and blockhash among them), null if
+//there is none: a name without "*" matches only itself
+export async function getAssetListing(name) {
+  const listing = await rpc(methods.listassets, [name, true]);
+  return (listing && listing[name]) || null;
+}
+//{address: amount}. The node answers at most `count` (50000 at most) per call;
+//`start` skips that many holders
+export async function getAddressesByAsset(name, count, start) {
+  const params = count === undefined ? [name] : [name, false, count, start || 0];
+  const addresses = await rpc(methods.listaddressesbyasset, params);
   //The node answers some calls with a string instead of an error: invalid
   //asset names (e.g. "#QUALIFIER!") and a node without -assetindex
   if (typeof addresses === "string") {
@@ -257,6 +266,7 @@ export default {
   getAddressMempool,
   getAddressUTXOs,
   getAssetData,
+  getAssetListing,
   getAssets,
   getBestBlockHash,
   getBlock,

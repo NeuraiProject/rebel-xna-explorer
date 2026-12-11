@@ -58,8 +58,14 @@ function page(items, pageNumber, size) {
 
 //Asked at most every 3 s: everything keyed by the tip refreshes with a new block
 const tipCache = createCache({ ttl: 3000, max: 1 });
-export function getTipHash() {
-  return tipCache.get("tip", () => blockchain.getBestBlockHash());
+let lastTipHash = null;
+export async function getTipHash() {
+  const hash = await tipCache.get("tip", () => blockchain.getBestBlockHash());
+  if (hash !== lastTipHash) {
+    lastTipHash = hash;
+    forgetPendingTxs();
+  }
+  return hash;
 }
 export async function getTip() {
   const hash = await getTipHash();
@@ -213,13 +219,31 @@ export async function getBlockTransactions(id, { page: pageNumber, size }) {
  * Transactions
  * ------------------------------------------------------------------------ */
 
+/*
+  A confirmed transaction never changes. An unconfirmed one changes only when
+  a block mines it (or it leaves the mempool), so it is kept until the next
+  block instead of being read again every few seconds: the mempool page asks
+  for a hundred of them every 5 s.
+*/
 const txCache = createCache({ max: 5000 });
-function getTx(txid) {
+/** @type {Set<string>} unconfirmed transactions in txCache */
+const pendingTxs = new Set();
+function forgetPendingTxs() {
+  for (const key of pendingTxs) txCache.delete(key);
+  pendingTxs.clear();
+}
+async function getTx(txid) {
   const key = String(txid).toLowerCase();
+  //Notices a new block first, which forgets the transactions it may have mined.
+  //Without a tip, an unconfirmed transaction is just not kept
+  const tipHash = await getTipHash().catch(() => null);
   return txCache.get(key, async () => {
     const tx = await blockchain.getTransaction(key);
-    //Unconfirmed transactions change state soon, keep them only briefly
-    if (!tx.blockhash) setTimeout(() => txCache.delete(key), 5000);
+    if (!tx.blockhash) {
+      //Read while a block arrived: it may already be out of date
+      if (lastTipHash === tipHash) pendingTxs.add(key);
+      else txCache.delete(key);
+    }
     return tx;
   });
 }
@@ -712,14 +736,25 @@ function blockTime(height) {
   return headerTimeCache.get(String(height), async () => (await blockchain.getBlockHeaderByHeight(height)).time);
 }
 
+//Whether a text is an address of this network never changes: asked once per text.
+//A failed call is not an answer: it is not kept, and it is not reported as an
+//invalid address
+const validAddressCache = createCache({ max: 20000 });
 async function requireAddress(address) {
   const text = String(address || "").trim();
-  let valid = false;
-  try {
-    valid = await blockchain.validateAddress(text);
-  } catch (e) {}
+  const valid =
+    text.length <= 200
+      ? await validAddressCache.get(text, () => blockchain.validateAddress(text))
+      : await blockchain.validateAddress(text);
   if (!valid) throw new BadRequestError(text + " is not a valid Neurai address on this network.");
   return text;
+}
+
+//An address page asks for its summary, history and chart at once: one mempool
+//read serves them all
+const addressMempoolCache = createCache({ ttl: 2000, max: 2000 });
+function getAddressMempool(address) {
+  return addressMempoolCache.get(address, () => blockchain.getAddressMempool(address));
 }
 
 export async function getAddressSummary(address) {
@@ -727,7 +762,7 @@ export async function getAddressSummary(address) {
   const [balances, history, mempool] = await Promise.all([
     getBalances(text, tip),
     addressHistory.get(text, tip),
-    blockchain.getAddressMempool(text).catch(() => []),
+    getAddressMempool(text).catch(() => []),
   ]);
   const xna = (balances || []).find((b) => b.assetName === "XNA") || { balance: 0, received: 0 };
   const balance = rawSatoshis(xna.balance);
@@ -787,7 +822,7 @@ export async function getAddressHistory(address, { page: pageNumber, size, filte
   const [text, tip] = await Promise.all([requireAddress(address), getTip()]);
   const [history, mempool] = await Promise.all([
     addressHistory.get(text, tip),
-    blockchain.getAddressMempool(text).catch(() => []),
+    getAddressMempool(text).catch(() => []),
   ]);
   const rows = history.rows;
   const mode = filter === "xna" || filter === "assets" ? filter : "all";
@@ -914,15 +949,33 @@ function getAllAssets() {
   });
 }
 
+//The node lists at most this many holders per call
+const HOLDER_PAGE = 50000;
 const holderCache = createCache({ ttl: 600000, max: 2000 });
-//Every holder with its amount, largest first
+//Every holder with its amount, largest first, page after page of the node's list
 function getHolders(name) {
   return holderCache.get(name, async () => {
-    const holders = await blockchain.getAddressesByAsset(name);
-    return Object.entries(holders || {})
-      .map(([address, amount]) => ({ address, amount: toSatoshis(amount) }))
+    //By address: a block between two pages may list one twice
+    const holders = new Map();
+    for (let start = 0; ; start += HOLDER_PAGE) {
+      const listed = Object.entries((await blockchain.getAddressesByAsset(name, HOLDER_PAGE, start)) || {});
+      for (const [address, amount] of listed) holders.set(ownString(address), toSatoshis(amount));
+      if (listed.length < HOLDER_PAGE) break;
+    }
+    return [...holders]
+      .map(([address, amount]) => ({ address, amount }))
       .sort((a, b) => (b.amount > a.amount ? 1 : b.amount < a.amount ? -1 : a.address.localeCompare(b.address)));
   });
+}
+
+//What the node says about an asset (its data, listing, sub-assets) changes
+//only with a block: read once per tip, so the holder pages that follow an
+//asset page cost nothing
+const assetReadCache = createCache({ max: 4000 });
+function assetRead(part, name, tipHash, read) {
+  //Without a tip there is nothing to tell an old answer from a current one
+  if (!tipHash) return read();
+  return assetReadCache.current(part + ":" + name, tipHash, read);
 }
 
 export async function getAssetList({ page: pageNumber, size, q, type, sort }) {
@@ -971,18 +1024,21 @@ function findIssueTx(name, blockhash) {
 
 export async function getAssetDetail(name) {
   const text = String(name || "").trim();
+  const tipHash = await getTipHash().catch(() => null);
+  const readData = (assetName) => assetRead("data", assetName, tipHash, () => blockchain.getAssetData(assetName));
   let meta = null;
   try {
-    meta = await blockchain.getAssetData(text);
+    meta = await readData(text);
   } catch (e) {}
   if (!meta || !meta.name) {
     const found = await blockchain.findAssetName(text);
     if (!found) throw new NotFoundError("No asset named " + text + ".");
-    meta = await blockchain.getAssetData(found);
+    meta = await readData(found);
   }
   const assetName = meta.name;
   const type = assetType(assetName);
-  const listing = (await getAllAssets()).find((asset) => asset.name === assetName) || null;
+  //Its own listing, not the list of every asset: the block it was issued in
+  const listing = await assetRead("listing", assetName, tipHash, () => blockchain.getAssetListing(assetName));
 
   /*
     Parts that could not be read: the RPC service may refuse a burst of these
@@ -1011,8 +1067,8 @@ export async function getAssetDetail(name) {
   const [holders, issueTxid, subAssets, uniques] = await Promise.all([
     getHolders(assetName).catch(missing("holders")),
     findIssueTx(assetName, listing && listing.blockhash).catch(missing("issueTx")),
-    blockchain.listAssetNames(assetName + "/*").catch(missing("subAssets")),
-    blockchain.listAssetNames(assetName + "#*").catch(missing("uniques")),
+    assetRead("subAssets", assetName, tipHash, () => blockchain.listAssetNames(assetName + "/*")).catch(missing("subAssets")),
+    assetRead("uniques", assetName, tipHash, () => blockchain.listAssetNames(assetName + "#*")).catch(missing("uniques")),
   ]);
 
   return {
@@ -1024,8 +1080,8 @@ export async function getAssetDetail(name) {
     reissuable: !!meta.reissuable,
     hasIpfs: !!meta.has_ipfs,
     ipfsHash: meta.ipfs_hash || null,
-    height: listing ? listing.height : null,
-    blockhash: listing ? listing.blockhash : null,
+    height: listing ? (listing.block_height ?? null) : null,
+    blockhash: listing ? listing.blockhash || null : null,
     issueTxid,
     owner,
     holderCount: holders ? holders.length : null,

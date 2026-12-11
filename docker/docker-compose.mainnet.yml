@@ -1,0 +1,215 @@
+# The explorer on mainnet: the same three services as docker-compose.yml, with
+# the node built from DePIN-Test and run on mainnet. DePIN-Test keeps every
+# rule of its fork off on mainnet (MAINNET_FORK_HEIGHT is the largest height),
+# so it follows the running chain, and it flushes the node's state at most once
+# per chain state on asset-list reads and gettxoutsetinfo, where v1.0.x
+# flushes on every call.
+#
+# Its own Compose project, volume, network, containers and host ports, so it
+# runs next to the testnet stack on one host. Name the file in every command:
+#     docker compose -f docker-compose.mainnet.yml up -d --build
+# Values come from the MAINNET_* variables in .env (see .env.example), apart
+# from the testnet ones; every one has the same default here.
+name: neurai-explorer-mainnet
+
+services:
+  neuraid:
+    build:
+      context: ./node
+      dockerfile: Dockerfile
+      args:
+        BRANCH: "${MAINNET_NODE_BRANCH:-DePIN-Test}"
+        # Empty: the latest commit of BRANCH, rebuilt on every
+        # `up -d --build` that finds a new one. Pin a commit for production.
+        SOURCE_COMMIT: "${MAINNET_NODE_SOURCE_COMMIT:-}"
+    container_name: neurai-mainnet-node
+    restart: unless-stopped
+    # neuraid writes its databases out when it stops. Docker kills it after
+    # 10 s by default, and a cut-off write can mean a long reindex.
+    stop_grace_period: 5m
+
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+    environment:
+      # ── Network ──────────────────────────────────────────────────────────
+      NEURAI_TESTNET: "0"
+      # 1 to accept inbound P2P connections; it also needs
+      # MAINNET_NODE_P2P_BIND=0.0.0.0 so the port is reachable (see ports).
+      NEURAI_LISTEN: "${MAINNET_NODE_LISTEN:-0}"
+      NEURAI_REST: "1"
+
+      # ── RPC ──────────────────────────────────────────────────────────────
+      # Shared with wallet-services through .env, so both always agree.
+      NEURAI_RPC_USER: "${MAINNET_NODE_RPC_USER:-neurai}"
+      NEURAI_RPC_PASSWORD: "${MAINNET_NODE_RPC_PASSWORD:-changeme}"
+      # Any IP may connect, but the RPC port is only published on the host's
+      # loopback (see ports): only wallet-services and the host itself reach it.
+      NEURAI_RPC_ALLOW_IP: "0.0.0.0/0"
+      NEURAI_RPC_PORT: "19001"
+      NEURAI_RPC_TIMEOUT: "240"
+      NEURAI_RPC_WORKQUEUE: "64"
+      NEURAI_RPC_THREADS: "8"
+
+      # ── Wallet ───────────────────────────────────────────────────────────
+      NEURAI_DISABLE_WALLET: "1"
+
+      # ── Indexes ──────────────────────────────────────────────────────────
+      NEURAI_TXINDEX: "1"
+      NEURAI_ASSETINDEX: "1"
+      NEURAI_ADDRESSINDEX: "1"
+      NEURAI_TIMESTAMPINDEX: "1"
+      NEURAI_SPENTINDEX: "1"
+      NEURAI_PUBKEYINDEX: "1"
+
+      # ── Data ─────────────────────────────────────────────────────────────
+      NEURAI_DATADIR: "/data"
+
+    volumes:
+      - neurai_mainnet_data:/data
+
+    ports:
+      # Mainnet P2P. Loopback by default, and the node does not listen anyway
+      # (MAINNET_NODE_LISTEN=0). To accept peers from other machines, set
+      # MAINNET_NODE_LISTEN=1 and MAINNET_NODE_P2P_BIND=0.0.0.0.
+      - "${MAINNET_NODE_P2P_BIND:-127.0.0.1}:19000:19000"
+      # Loopback only: Docker bypasses host firewalls such as ufw, so
+      # publishing it on 0.0.0.0 would open the full node RPC to the internet.
+      - "127.0.0.1:19001:19001"   # mainnet RPC
+
+    networks:
+      - neurai_net_mainnet
+
+    healthcheck:
+      test: ["CMD", "neurai-cli", "-datadir=/data", "getblockchaininfo"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      # A first start on mainnet may take a while to load the chain state
+      start_period: 10m
+
+    # The open-file limit the official mainnet node deployment recommends for
+    # a node with indexes (as in neurai-wallet-services' mainnet compose)
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+
+  wallet-services:
+    build:
+      context: ./wallet-services
+      dockerfile: Dockerfile
+      args:
+        BRANCH: "${MAINNET_WALLET_SERVICES_BRANCH:-main}"
+        # Empty: the latest commit of BRANCH. A full 40-character lowercase
+        # commit pins it instead.
+        SOURCE_COMMIT: "${MAINNET_WALLET_SERVICES_SOURCE_COMMIT:-}"
+    container_name: neurai-mainnet-wallet-services
+    restart: unless-stopped
+
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+    environment:
+      # HTTP API only (POST /rpc): no /push WebSocket, so no auth token or ZMQ.
+      PROXY_WSS_ENABLED: "false"
+      PROXY_HTTP_ENABLED: "true"
+      # The listener port inside the container (see ports for the host's).
+      # TLS stays off: only the explorer and the host's loopback reach it.
+      PROXY_WSS_PORT: "19999"
+      PROXY_WSS_TLS_ENABLED: "false"
+      PROXY_SERVICE_ID: "neurai-explorer-mainnet"
+      PROXY_HTTP_ENVIRONMENT: "Neurai Mainnet"
+      # Mainnet genesis: a node on another chain (a testnet node wired here by
+      # mistake) is never used.
+      NEURAI_NETWORK: "mainnet"
+      NEURAI_EXPECTED_GENESIS: "00000044d33c0c0ba019be5c0249730424a69cb4c222153322f68c6104484806"
+      NEURAI_NODE_NAME: "neuraid-mainnet"
+      NEURAI_NODE_URL: "http://neuraid:19001"
+      NEURAI_RPC_USER: "${MAINNET_NODE_RPC_USER:-neurai}"
+      NEURAI_RPC_PASSWORD: "${MAINNET_NODE_RPC_PASSWORD:-changeme}"
+      # The explorer is a trusted client, recognised by the key it sends as
+      # its RPC password: its own request budget instead of the per-IP one,
+      # and gettxoutsetinfo (coins in circulation), left out of the public
+      # whitelist because it scans the whole UTXO set. Answered at most once
+      # per block (cached), however many pages ask.
+      PROXY_HTTP_CLIENTS: '[{"name":"explorer","key":"${MAINNET_EXPLORER_RPC_KEY:-change-this-explorer-key}","extra_methods":["gettxoutsetinfo"]}]'
+      # Off: the limit is for nodes on v1.0.x, which flush their state on
+      # every asset-list read and gettxoutsetinfo. The DePIN-Test node built
+      # here flushes at most once per chain state. Pointing NEURAI_NODE_URL at
+      # a v1.0.x node instead? Remove this line: the default limit applies.
+      PROXY_FLUSHING_READS_PER_SECOND: "0"
+
+    expose:
+      - "19999"
+
+    ports:
+      # Loopback only, on 19998 so it does not collide with the testnet
+      # stack's 19999. The explorer reaches it over neurai_net_mainnet.
+      # Publish it as "19998:19999" to offer a public RPC (other clients get
+      # the per-IP limits and the public whitelist).
+      - "127.0.0.1:19998:19999"
+
+    networks:
+      - neurai_net_mainnet
+
+    depends_on:
+      neuraid:
+        condition: service_healthy
+
+  explorer:
+    build:
+      # Built from this checkout, so local changes are what runs.
+      context: ..
+      dockerfile: docker/explorer-rpc/Dockerfile
+    container_name: neurai-mainnet-explorer
+    restart: unless-stopped
+
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+    environment:
+      EXPLORER_BASE_CURRENCY: "XNA"
+      EXPLORER_NEURAI_URL: "http://wallet-services:19999/rpc"
+      # The password is the explorer's key in wallet-services (PROXY_HTTP_CLIENTS).
+      EXPLORER_NEURAI_USERNAME: "explorer"
+      EXPLORER_NEURAI_PASSWORD: "${MAINNET_EXPLORER_RPC_KEY:-change-this-explorer-key}"
+      EXPLORER_HTTP_PORT: "8888"
+      EXPLORER_HEADLINE: "Neurai Mainnet"
+      EXPLORER_THEME: "dark"
+      EXPLORER_IPFS_GATEWAY: "https://ipfs.io/ipfs/"
+      # The XNA price in USD from CoinGecko, asked once a minute
+      EXPLORER_PRICE_LOOKUP_ENABLED: "true"
+
+    expose:
+      - "8888"
+
+    ports:
+      # Loopback only, on 8889 so it does not collide with the testnet
+      # explorer's 8888. Docker bypasses host firewalls such as ufw: serve it
+      # through a reverse proxy on the host (e.g. Nginx, proxy_pass to
+      # http://127.0.0.1:8889), or publish it as "8889:8888" on purpose.
+      - "127.0.0.1:8889:8888"
+
+    networks:
+      - neurai_net_mainnet
+
+    depends_on:
+      - wallet-services
+
+volumes:
+  neurai_mainnet_data:
+    driver: local
+
+networks:
+  neurai_net_mainnet:
+    driver: bridge

@@ -237,7 +237,8 @@ at the top of `tailwind.css`. Everything specific to the explorer lives in
 ## Run with Docker
 
 The `docker/` folder contains a full `docker-compose.yml` that launches three
-services wired together on an internal network:
+services wired together on an internal network (on testnet; for mainnet see
+[Mainnet](#mainnet)):
 
 | Service      | Container                     | Description                                                  |
 |--------------|-------------------------------|--------------------------------------------------------------|
@@ -379,14 +380,51 @@ container still holds port 19999 until removed. Add `EXPLORER_RPC_KEY`, update
 `PROXY_SOURCE_COMMIT` is no longer used) and run
 `docker compose up -d --build --remove-orphans` once.
 
-To switch to **Mainnet**, set `NEURAI_TESTNET=0` on `neuraid`, adjust ports
-(`19001/19000` for mainnet, also in `NEURAI_NODE_URL`), set `NEURAI_NETWORK` to
-`mainnet` and `NEURAI_EXPECTED_GENESIS` to the mainnet genesis
-`00000044d33c0c0ba019be5c0249730424a69cb4c222153322f68c6104484806` on
-`wallet-services`, and update `EXPLORER_HEADLINE`. The network label in the header comes from the node.
-If `NEURAI_NODE_URL` points at a mainnet node still on v1.0.6 instead of the
-one built here, remove `PROXY_FLUSHING_READS_PER_SECOND` so wallet-services
-applies its default limit on the reads that make that node flush its state.
+### Mainnet
+
+`docker/docker-compose.mainnet.yml` runs the same three services on mainnet,
+with the node built from `DePIN-Test`. That branch keeps every rule of its fork
+off on mainnet (`MAINNET_FORK_HEIGHT` is the largest height), so it follows the
+running chain. It also flushes the node's state at most once per chain state on
+asset-list reads and `gettxoutsetinfo`, where v1.0.x flushes on every call, so
+wallet-services needs no limit on those reads
+(`PROXY_FLUSHING_READS_PER_SECOND: "0"`).
+
+```bash
+cd docker
+cp .env.example .env   # if not done yet; then set the MAINNET_* values
+docker compose -f docker-compose.mainnet.yml up -d --build
+```
+
+It is a Compose project of its own (`neurai-explorer-mainnet`), with its own
+containers (`neurai-mainnet-*`), volume (`neurai_mainnet_data`), network and
+host ports, and it reads only the `MAINNET_*` variables of `docker/.env`, so it
+runs next to the testnet stack. Name the file in every command
+(`docker compose -f docker-compose.mainnet.yml logs -f explorer`, `… down`):
+without `-f`, Compose acts on the testnet stack. In KudeCP, select
+`docker/docker-compose.mainnet.yml`.
+
+|             | Testnet                 | Mainnet                 |
+|-------------|-------------------------|-------------------------|
+| Explorer UI | `127.0.0.1:8888`        | `127.0.0.1:8889`        |
+| RPC API     | `127.0.0.1:19999/rpc`   | `127.0.0.1:19998/rpc`   |
+| Node P2P    | `19100`                 | `19000`                 |
+| Node RPC    | `127.0.0.1:19101`       | `127.0.0.1:19001`       |
+
+Behind Nginx, `proxy_pass` to `http://127.0.0.1:8889` (see
+[Behind Nginx](#behind-nginx)). The mainnet explorer shows the XNA price and
+starts in the dark theme.
+
+With `MAINNET_NODE_SOURCE_COMMIT` empty, a later `up -d --build` builds
+whatever `DePIN-Test` holds by then. On mainnet, pin a commit you have checked
+and move it on purpose. The first sync, with every index on, takes a long time
+and much more disk than testnet; the explorer works meanwhile, up to the height
+the node has reached. The node gets 5 minutes to write its databases out when
+it stops (`stop_grace_period`), instead of Docker's 10 seconds.
+
+If `NEURAI_NODE_URL` points at a mainnet node on v1.0.x instead of the one
+built here, remove `PROXY_FLUSHING_READS_PER_SECOND` so wallet-services applies
+its default limit on the reads that make that node flush its state.
 
 ### Common operations
 

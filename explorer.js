@@ -6,7 +6,8 @@
   decimal strings ("1234.5"), never as numbers, so no digit is lost on the way.
 */
 import blockchain, { rpcErrorMessage } from "./blockchain.js";
-import { createCache, mapLimit } from "./cache.js";
+import { createAddressHistory } from "./addressHistory.js";
+import { createCache, mapLimit, ownString } from "./cache.js";
 import getConfig from "./getConfig.js";
 import { COIN, rawSatoshis, satoshisToDecimal, toSatoshis } from "./shared/amount.js";
 import { ASSET_TYPE_LABELS, assetType, parentAsset } from "./shared/assets.js";
@@ -682,10 +683,30 @@ export function getStats() {
  * Addresses
  * ------------------------------------------------------------------------ */
 
-const deltasCache = createCache({ ttl: 15000, max: 200 });
-function getDeltas(address) {
-  return deltasCache.get(address, () => blockchain.getAddressDeltas(address));
+//Every asset the address has had: [{assetName, balance, received}], satoshis
+const balancesCache = createCache({ max: 2000 });
+function getBalances(address, tip) {
+  return balancesCache.current(address, tip.hash, () => blockchain.getAddressBalances(address));
 }
+
+//Read whole once, then only the new blocks (see addressHistory.js)
+const addressHistory = createAddressHistory({
+  readAll: (address) => blockchain.getAddressDeltas(address),
+  readRange: (address, asset, start, end) => blockchain.getAddressDeltasBetween(address, asset, start, end),
+  listAssets: async (address, tip) => (await getBalances(address, tip)).map((b) => b.assetName),
+  blockHash: (height) => blockchain.getBlockHash(height),
+});
+
+//What a page derives from a history (filtered rows, the chart), made once per
+//history: a history never changes, a new block makes a new one
+const derivedCache = new WeakMap();
+function derived(history, key, make) {
+  let values = derivedCache.get(history);
+  if (!values) derivedCache.set(history, (values = new Map()));
+  if (!values.has(key)) values.set(key, make());
+  return values.get(key);
+}
+
 const headerTimeCache = createCache({ max: 50000 });
 function blockTime(height) {
   return headerTimeCache.get(String(height), async () => (await blockchain.getBlockHeaderByHeight(height)).time);
@@ -701,33 +722,17 @@ async function requireAddress(address) {
   return text;
 }
 
-//Deltas grouped by transaction: one row per transaction, one amount per asset
-function groupDeltas(deltas) {
-  const byTx = new Map();
-  for (const delta of deltas || []) {
-    let row = byTx.get(delta.txid);
-    if (!row) {
-      row = { txid: delta.txid, height: delta.height, index: delta.blockindex || 0, assets: new Map() };
-      byTx.set(delta.txid, row);
-    }
-    const name = delta.assetName || "XNA";
-    row.assets.set(name, (row.assets.get(name) || 0n) + rawSatoshis(delta.satoshis));
-    if ((delta.blockindex || 0) > row.index) row.index = delta.blockindex;
-  }
-  return [...byTx.values()].sort((a, b) => b.height - a.height || b.index - a.index);
-}
-
 export async function getAddressSummary(address) {
-  const text = await requireAddress(address);
-  const [balances, deltas, mempool] = await Promise.all([
-    blockchain.getAddressBalances(text),
-    getDeltas(text),
+  const [text, tip] = await Promise.all([requireAddress(address), getTip()]);
+  const [balances, history, mempool] = await Promise.all([
+    getBalances(text, tip),
+    addressHistory.get(text, tip),
     blockchain.getAddressMempool(text).catch(() => []),
   ]);
   const xna = (balances || []).find((b) => b.assetName === "XNA") || { balance: 0, received: 0 };
   const balance = rawSatoshis(xna.balance);
   const received = rawSatoshis(xna.received);
-  const rows = groupDeltas(deltas);
+  const rows = history.rows;
   const first = rows.length ? rows[rows.length - 1].height : null;
   const last = rows.length ? rows[0].height : null;
   const [firstTime, lastTime] = await Promise.all([
@@ -779,18 +784,23 @@ function balanceChart(rows) {
 }
 
 export async function getAddressHistory(address, { page: pageNumber, size, filter }) {
-  const text = await requireAddress(address);
-  const [deltas, mempool] = await Promise.all([
-    getDeltas(text),
+  const [text, tip] = await Promise.all([requireAddress(address), getTip()]);
+  const [history, mempool] = await Promise.all([
+    addressHistory.get(text, tip),
     blockchain.getAddressMempool(text).catch(() => []),
   ]);
-  const rows = groupDeltas(deltas);
+  const rows = history.rows;
   const mode = filter === "xna" || filter === "assets" ? filter : "all";
-  const filtered = rows.filter((row) => {
-    if (mode === "xna") return (row.assets.get("XNA") || 0n) !== 0n;
-    if (mode === "assets") return [...row.assets.keys()].some((name) => name !== "XNA");
-    return true;
-  });
+  const filtered =
+    mode === "all"
+      ? rows
+      : derived(history, mode, () =>
+          rows.filter((row) =>
+            mode === "xna"
+              ? (row.assets.get("XNA") || 0n) !== 0n
+              : [...row.assets.keys()].some((name) => name !== "XNA")
+          )
+        );
   const paged = page(filtered, clampInt(pageNumber, 1, 1e9, 1), clampInt(size, 1, 100, 25));
   const times = await mapLimit(paged.slice, 6, (row) => blockTime(row.height).catch(() => null));
 
@@ -827,19 +837,32 @@ export async function getAddressHistory(address, { page: pageNumber, size, filte
       time: times[index],
       assets: asList(row.assets),
     })),
-    chart: paged.page === 1 && mode === "all" ? balanceChart(rows) : null,
+    chart: paged.page === 1 && mode === "all" ? derived(history, "chart", () => balanceChart(rows)) : null,
   };
 }
 
-const utxoCache = createCache({ ttl: 15000, max: 200 });
+//The node lists every UTXO at once and they only change with a block: one
+//copy per address, newest first, with its own strings (see ownString)
+const utxoCache = createCache({ max: 100 });
+function getUtxos(address, tip) {
+  return utxoCache.current(address, tip.hash, async () => {
+    const utxos = (await blockchain.getAddressUTXOs(address)) || [];
+    return utxos
+      .map((utxo) => ({
+        txid: ownString(utxo.txid),
+        index: Number(utxo.outputIndex),
+        asset: utxo.assetName ? ownString(utxo.assetName) : "XNA",
+        satoshis: rawSatoshis(utxo.satoshis),
+        height: utxo.height ?? null,
+      }))
+      .sort((a, b) => (b.height || 0) - (a.height || 0));
+  });
+}
+
 export async function getAddressUtxos(address, { page: pageNumber, size }) {
-  const text = await requireAddress(address);
-  const [utxos, tip] = await Promise.all([
-    utxoCache.get(text, () => blockchain.getAddressUTXOs(text)),
-    getTip(),
-  ]);
-  const sorted = [...(utxos || [])].sort((a, b) => (b.height || 0) - (a.height || 0));
-  const paged = page(sorted, clampInt(pageNumber, 1, 1e9, 1), clampInt(size, 1, 100, 25));
+  const [text, tip] = await Promise.all([requireAddress(address), getTip()]);
+  const utxos = await getUtxos(text, tip);
+  const paged = page(utxos, clampInt(pageNumber, 1, 1e9, 1), clampInt(size, 1, 100, 25));
   return {
     total: paged.total,
     page: paged.page,
@@ -847,10 +870,10 @@ export async function getAddressUtxos(address, { page: pageNumber, size }) {
     pages: paged.pages,
     items: paged.slice.map((utxo) => ({
       txid: utxo.txid,
-      index: utxo.outputIndex,
-      asset: utxo.assetName || "XNA",
-      amount: decimal(rawSatoshis(utxo.satoshis)),
-      height: utxo.height ?? null,
+      index: utxo.index,
+      asset: utxo.asset,
+      amount: decimal(utxo.satoshis),
+      height: utxo.height,
       confirmations: utxo.height ? tip.height - utxo.height + 1 : 0,
     })),
   };

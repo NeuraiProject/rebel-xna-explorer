@@ -156,7 +156,9 @@ The Docker stack below enables `gettxoutsetinfo` on its own proxy.
 
 Errors answer `{"error": "…"}` with status 400 (bad input), 404 (not found)
 or 500. The server caches what it asks the node, so many visitors polling
-the home page cost one walk of the chain per new block.
+the home page cost one walk of the chain per new block. An address's history
+is read whole on its first visit and then only block by block, so an address
+with a hundred thousand transactions answers in milliseconds afterwards.
 
 ## Do changes
 
@@ -173,6 +175,7 @@ Where things are:
 |----------------------|----------------------------------------------------------------------|
 | `server.js`          | Express routes                                                       |
 | `explorer.js`        | What each page needs, assembled and cached from the node's RPC       |
+| `addressHistory.js`  | Each address's history in memory, brought up to date block by block |
 | `blockchain.js`      | Calls to the node                                                    |
 | `shared/`            | Code used by server and GUI: exact amounts, asset and address kinds, reading transactions |
 | `gui/pages/`         | One component per page                                               |

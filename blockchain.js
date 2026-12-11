@@ -233,6 +233,16 @@ export function isInvalidAssetName(e) {
 export async function getAddressDeltas(address) {
   return Reader.getAddressDeltas(address);
 }
+//One asset's deltas (XNA is one too) from start to end, both included, and
+//the hash of the node's block at end when it answered. Only a named asset
+//honours the range: with "*" or "" the node starts at the address's first row
+//and stops at the first row past end, so assets sorted after it go missing.
+export async function getAddressDeltasBetween(address, assetName, start, end) {
+  const result = await rpc(methods.getaddressdeltas, [
+    { addresses: [address], assetName, start, end, chainInfo: true },
+  ]);
+  return { deltas: result.deltas, hash: result.end.hash };
+}
 export async function getRawMempool() {
   return Reader.getMempool();
 }
@@ -242,6 +252,7 @@ export default {
   getAddressBalance,
   getAddressBalances,
   getAddressDeltas,
+  getAddressDeltasBetween,
   getAddressesByAsset,
   getAddressMempool,
   getAddressUTXOs,

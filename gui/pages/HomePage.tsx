@@ -9,6 +9,8 @@ import { ChainStrip } from "../components/ChainStrip";
 import { Card, ErrorState, RelativeTime, Skeleton, SkeletonRows, cx, useDocumentTitle } from "../components/ui";
 
 const REFRESH = 10000;
+//Every block, and the mempool at most as often as the page used to poll
+const LIVE = { block: true, mempool: REFRESH };
 
 /** Alternates between two class names each time the tip moves, so the glow restarts */
 function useFlashOnChange(value: number | undefined): string {
@@ -146,9 +148,9 @@ function ChainCard({ chain, error, onRetry, flash }: { chain: ChainStripData | n
 
 export function HomePage() {
   useDocumentTitle(null);
-  const stats = useApi<Stats>("/api/stats", { refreshMs: REFRESH });
-  const chain = useApi<ChainStripData>("/api/chain?count=10", { refreshMs: REFRESH });
-  const recent = useApi<Recent>("/api/recent", { refreshMs: REFRESH });
+  const stats = useApi<Stats>("/api/stats", { refreshMs: REFRESH, live: LIVE });
+  const chain = useApi<ChainStripData>("/api/chain?count=10", { refreshMs: REFRESH, live: LIVE });
+  const recent = useApi<Recent>("/api/recent", { refreshMs: REFRESH, live: LIVE });
   const flash = useFlashOnChange(chain.data?.tip.height);
 
   const txs = recent.data ? [...recent.data.pending, ...recent.data.confirmed].slice(0, 8) : null;

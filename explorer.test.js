@@ -42,6 +42,8 @@ import {
   getAssetDetail,
   getAssetHolders,
   getMempool,
+  getMempoolSize,
+  getTip,
   getTransactionDetail,
 } from "./explorer.js";
 
@@ -178,6 +180,48 @@ describe("transactions are read again only when they can have changed", () => {
     const detail = await getTransactionDetail(txid);
     expect(detail.pending).toBe(false);
     expect(blockchain.getTransaction).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a change the live events announce is in the next answer", () => {
+  const txid = "03".repeat(32);
+  const waiting = { [txid]: { time: 1, size: 200, fee: 0.001 } };
+  const listed = async () => (await getMempool({ limit: 10 })).items.map((item) => item.txid);
+
+  beforeEach(async () => {
+    blockchain.getTransaction.mockImplementation(async (id) => transaction(id));
+    blockchain.getRawMempoolVerbose.mockImplementation(async () => ({}));
+    blockchain.getMempoolInfo.mockImplementation(async () => ({ size: 0, bytes: 0 }));
+    await getMempoolSize();
+  });
+
+  it("a transaction that enters the mempool", async () => {
+    expect(await listed()).toEqual([]);
+    blockchain.getRawMempoolVerbose.mockImplementation(async () => waiting);
+    blockchain.getMempoolInfo.mockImplementation(async () => ({ size: 1, bytes: 200 }));
+    expect(await getMempoolSize()).toEqual({ size: 1, bytes: 200 });
+    expect(await listed()).toEqual([txid]);
+  });
+
+  it("a block that takes it out", async () => {
+    blockchain.getRawMempoolVerbose.mockImplementation(async () => waiting);
+    blockchain.getMempoolInfo.mockImplementation(async () => ({ size: 1, bytes: 200 }));
+    await getMempoolSize();
+    expect(await listed()).toEqual([txid]);
+
+    blockchain.getRawMempoolVerbose.mockImplementation(async () => ({}));
+    newBlock();
+    //live.js reads the tip before it tells the pages
+    expect((await getTip()).hash).toBe(chain.hash);
+    expect(await listed()).toEqual([]);
+  });
+
+  it("an unchanged mempool keeps what was read", async () => {
+    await listed();
+    blockchain.getRawMempoolVerbose.mockClear();
+    await getMempoolSize();
+    await listed();
+    expect(blockchain.getRawMempoolVerbose).not.toHaveBeenCalled();
   });
 });
 

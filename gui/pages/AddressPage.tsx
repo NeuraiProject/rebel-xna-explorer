@@ -85,7 +85,7 @@ function History({ address }: { address: string }) {
   });
   const history = useApi<AddressHistory>(
     `/api/addresses/${encodeURIComponent(address)}/history?page=${page}&size=${PAGE}&filter=${filter}`,
-    { refreshMs: page === 1 ? 20000 : undefined }
+    page === 1 ? { refreshMs: 20000, live: { block: true, mempool: 20000 } } : {}
   );
 
   const changePage = (value: number) => {
@@ -191,7 +191,10 @@ function Utxos({ address }: { address: string }) {
 }
 
 export function AddressPage({ address }: { address: string }) {
-  const summary = useApi<AddressSummary>("/api/addresses/" + encodeURIComponent(address), { refreshMs: 20000 });
+  const summary = useApi<AddressSummary>("/api/addresses/" + encodeURIComponent(address), {
+    refreshMs: 20000,
+    live: { block: true, mempool: 20000 },
+  });
   const chart = useApi<AddressHistory>(`/api/addresses/${encodeURIComponent(address)}/history?page=1&size=1`);
   const price = useApi<Price | null>("/api/price");
   const [qr, setQr] = React.useState(false);

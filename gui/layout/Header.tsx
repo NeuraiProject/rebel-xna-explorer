@@ -63,7 +63,7 @@ function useSearch() {
 export function Header({ route }: { route: Route }) {
   const settings = useSettings();
   const [theme, toggleTheme] = useTheme();
-  const tip = useApi<{ height: number }>("/api/bestblock", { refreshMs: 15000 });
+  const tip = useApi<{ height: number }>("/api/bestblock", { refreshMs: 15000, live: { block: true } });
   const search = useSearch();
   const [searchOpen, setSearchOpen] = React.useState(false);
   const [menuOpen, setMenuOpen] = React.useState(false);

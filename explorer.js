@@ -64,9 +64,31 @@ export async function getTipHash() {
   if (hash !== lastTipHash) {
     lastTipHash = hash;
     forgetPendingTxs();
+    forgetRecent();
   }
   return hash;
 }
+
+//Answers kept a few seconds that hold the tip or the mempool. They go as soon
+//as either is seen to change: a page told of the change (live.js) reloads at
+//once and must not get the answer from before it
+function forgetRecent() {
+  for (const cache of [statsCache, recentCache, stripCache, mempoolCache, addressMempoolCache]) cache.clear();
+}
+
+let lastMempool = null;
+/** How many transactions wait, and their size; a change is noticed here */
+export async function getMempoolSize() {
+  const info = await blockchain.getMempoolInfo();
+  const size = { size: toNumber(info && info.size) || 0, bytes: toNumber(info && info.bytes) || 0 };
+  const signature = size.size + ":" + size.bytes;
+  if (signature !== lastMempool) {
+    lastMempool = signature;
+    forgetRecent();
+  }
+  return size;
+}
+
 export async function getTip() {
   const hash = await getTipHash();
   const summary = await blockSummary(hash);

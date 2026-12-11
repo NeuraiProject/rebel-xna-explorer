@@ -7,7 +7,7 @@ import { Breadcrumb, Card, EmptyState, ErrorState, SkeletonRows, useDocumentTitl
 
 export function MempoolPage() {
   useDocumentTitle("Mempool");
-  const mempool = useApi<Mempool>("/api/mempool?limit=100", { refreshMs: 5000 });
+  const mempool = useApi<Mempool>("/api/mempool?limit=100", { refreshMs: 5000, live: { block: true, mempool: true } });
   const data = mempool.data;
 
   return (
@@ -19,7 +19,7 @@ export function MempoolPage() {
           {data ? formatNumber(data.size) : "…"} <span className="text-lg font-semibold text-subtle">{data && data.size === 1 ? "transaction" : "transactions"} waiting</span>
         </h1>
         <p className="m-0 text-sm text-muted">
-          {data ? formatBytes(data.bytes) + " · " : ""}Transactions the node has seen and no block has included yet. This page refreshes every 5 seconds.
+          {data ? formatBytes(data.bytes) + " · " : ""}Transactions the node has seen and no block has included yet. The list updates by itself.
         </p>
       </section>
       <Card flush title="Pending transactions" action={data && data.size > data.items.length ? <span className="text-xs text-subtle">newest {data.items.length}</span> : undefined}>

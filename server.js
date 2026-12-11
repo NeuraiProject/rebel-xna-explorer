@@ -7,6 +7,7 @@ import getConfig from "./getConfig.js";
 import thumbnail from "./thumbnail.js";
 import blockchain, { rpcErrorMessage } from "./blockchain.js";
 import * as explorer from "./explorer.js";
+import { createLive } from "./live.js";
 import compression from "compression";
 
 const CONFIG = getConfig();
@@ -199,6 +200,18 @@ app.get("/api/assets/:name/holders", (req, res) =>
   send(res, explorer.getAssetHolders(req.params.name, { page: req.query.page, size: req.query.size }))
 );
 app.get("/api/assetdata/:name", (req, res) => send(res, blockchain.getAssetData("" + req.params.name)));
+
+/* ---------------------------------------------------------------------------
+ * Live: pages hear about new blocks and mempool changes instead of polling
+ * ------------------------------------------------------------------------ */
+
+const live = createLive({
+  //The tip the rest of the API answers with, so a page that reloads on "block" sees it
+  readTip: () => explorer.getTip(),
+  readMempool: () => explorer.getMempoolSize(),
+});
+app.get("/api/events", live.handler);
+app.get("/api/events/stats", (_, res) => res.send(live.stats()));
 
 app.get("/memory", function (_, response) {
   const m = process.memoryUsage();

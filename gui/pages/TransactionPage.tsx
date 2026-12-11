@@ -355,7 +355,10 @@ function Flow({ tx, from, onClearFrom }: { tx: TxDetail; from: string | null; on
 export function TransactionPage({ id }: { id: string }) {
   const [poll, setPoll] = React.useState<number | undefined>(undefined);
   const [from, setFrom] = React.useState<string | null>(() => getSearchParam("from"));
-  const result = useApi<TxDetail>("/api/transactions/" + encodeURIComponent(id), { refreshMs: poll });
+  const result = useApi<TxDetail>("/api/transactions/" + encodeURIComponent(id), {
+    refreshMs: poll,
+    live: poll ? { block: true } : undefined,
+  });
   const tx = result.data;
   const price = useApi<Price | null>(tx && tx.kind !== "coinbase" ? "/api/price" : null);
   useDocumentTitle("Transaction " + middleEllipsis(id, 8, 6));

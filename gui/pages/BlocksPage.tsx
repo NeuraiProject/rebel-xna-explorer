@@ -21,6 +21,7 @@ export function BlocksPage() {
   //The first page follows the chain; older pages stand still
   const list = useApi<BlockList>("/api/blocks?count=" + PAGE + (before ? "&before=" + before : ""), {
     refreshMs: before ? undefined : 10000,
+    live: before ? undefined : { block: true },
   });
 
   const go = (value: number | null) => {

@@ -91,6 +91,37 @@ Update the config.json file with your information and restart restart the node.j
 
 Config is only read once at startup, so you need to restart the app if you change config.
 
+### Behind Nginx
+
+Beyond a plain `proxy_pass`, the explorer needs the visitor's address:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8888;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+}
+```
+
+The server allows 50 live connections (`/api/events`) per visitor address and
+takes that address from `X-Forwarded-For`. Without the header every visitor
+seems to come from Nginx: from the 51st open tab on, pages are refused the
+live connection and poll instead. Nginx also passes on an `X-Forwarded-For`
+the browser sent itself, so a visitor could claim any address; `$remote_addr`
+replaces it. If a CDN such as Cloudflare sits in front of Nginx,
+`$remote_addr` is the CDN's: take the visitor's address from the CDN first
+with the `real_ip` module (`set_real_ip_from` with the CDN's ranges,
+`real_ip_header CF-Connecting-IP`).
+
+The live connection needs nothing else. The server sends
+`X-Accel-Buffering: no`, so Nginx passes each event on at once, even with gzip
+on for `text/event-stream`. A comment every 25 s keeps the connection within
+the default `proxy_read_timeout` of 60 s; do not set it below 30 s. Every
+visible tab holds one connection, which Nginx counts twice (visitor and
+explorer): with the default `worker_connections` (768 or 1024) a worker
+serves a few hundred visitors at once. Raise it, and `worker_rlimit_nofile`,
+for more.
+
 ## URL scheme
 
 The explorer uses path-based URLs. Every route is served by the SPA, so
@@ -142,6 +173,7 @@ The pages read their data from these endpoints. Amounts are decimal strings
 | `GET /api/assets/:name`                    | One asset: supply, owner, issuance, sub-assets                  |
 | `GET /api/assets/:name/holders?page=`      | Holders, largest first, with their share of the supply          |
 | `GET /api/price`                           | XNA price in USD (mainnet only, else `null`)                    |
+| `GET /api/events`                          | Server-Sent Events: `hello`, then `block` and `mempool` changes |
 | `GET /gettype/:value`                      | What a search term is: block, transaction, address or asset     |
 | `GET /gui-settings`                        | Settings the GUI needs: theme, network, IPFS gateway, version   |
 
@@ -160,6 +192,16 @@ the home page cost one walk of the chain per new block. An address's history
 is read whole on its first visit and then only block by block, so an address
 with a hundred thousand transactions answers in milliseconds afterwards.
 
+Open pages do not poll: each tab keeps one connection to `/api/events`, and a
+page reloads what it shows when a block comes or the mempool changes (busy
+pages at most as often as they used to poll). The server watches the tip and
+the mempool only while some page listens, a couple of calls every few
+seconds in all, however many visitors there are. A tab closes the connection
+while hidden and catches up when shown. Where the stream cannot get through,
+pages poll as before. Hidden tabs hold no connection, so the six connections
+per host that browsers allow over HTTP/1.1 are rarely reached. For Nginx, see
+[Behind Nginx](#behind-nginx).
+
 ## Do changes
 
 - `npm run dev` starts Vite on http://localhost:5173 with hot reload. It sends
@@ -176,6 +218,7 @@ Where things are:
 | `server.js`          | Express routes                                                       |
 | `explorer.js`        | What each page needs, assembled and cached from the node's RPC       |
 | `addressHistory.js`  | Each address's history in memory, brought up to date block by block |
+| `live.js`            | `/api/events`: tells open pages about new blocks and mempool changes |
 | `blockchain.js`      | Calls to the node                                                    |
 | `shared/`            | Code used by server and GUI: exact amounts, asset and address kinds, reading transactions |
 | `gui/pages/`         | One component per page                                               |
@@ -255,7 +298,8 @@ start automatically.
 
 - Explorer UI: http://127.0.0.1:8888 (host loopback only: Docker bypasses
   host firewalls such as ufw, so serve it through a reverse proxy on the host,
-  e.g. Nginx, or publish it as `"8888:8888"` on purpose)
+  e.g. Nginx (see [Behind Nginx](#behind-nginx)), or publish it as
+  `"8888:8888"` on purpose)
 - RPC API:     http://127.0.0.1:19999/rpc (host loopback only; it only
   forwards whitelisted methods). The explorer reaches it over the Docker
   network. To offer it as a public RPC, publish it as `"19999:19999"`: other

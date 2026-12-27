@@ -253,9 +253,9 @@ What each image is built from:
 - `explorer`: this checkout (build context is the repo root), so local
   changes are what runs. Dependencies come from `package-lock.json` (`npm ci`).
 - `neuraid` builds the tip of `NODE_BRANCH` in NeuraiProject/Neurai.
-  The default is `release-0.9.0-Positronic-Beta`. The build passes the Seldon
-  verifier from `depends` to `configure` and checks `SELDON_ARCHIVE` before
-  compiling C++.
+  The default is `release-0.9.0-Positronic-Beta`. The node's `configure` script
+  uses `CONFIG_SITE` to locate the Seldon verifier built by `depends` and
+  checks that it links.
 - `wallet-services` builds the tip of `WALLET_SERVICES_BRANCH` in
   NeuraiProject/neurai-wallet-services (default `main`). The image records
   the resulting revision in `/app/.source-revision`.

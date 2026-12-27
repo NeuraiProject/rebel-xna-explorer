@@ -252,29 +252,27 @@ What each image is built from:
 
 - `explorer`: this checkout (build context is the repo root), so local
   changes are what runs. Dependencies come from `package-lock.json` (`npm ci`).
-- `neuraid`: the latest commit of branch `NODE_BRANCH` (default
-  `DePIN-Test`) of NeuraiProject/Neurai, or `NODE_SOURCE_COMMIT` when set.
-- `wallet-services`: the latest commit of branch `WALLET_SERVICES_BRANCH`
-  (default `main`) of NeuraiProject/neurai-wallet-services, or
-  `WALLET_SERVICES_SOURCE_COMMIT` (a full, 40-character lowercase commit)
-  when set. Its local Dockerfile fetches and verifies that commit during the
-  build and records it in `/app/.source-revision`. Git is kept out of the
-  runtime image; dependency installation and the entrypoint follow the
-  upstream Dockerfile. If upstream changes its runtime or dependencies, this
-  Dockerfile needs the same update.
+- `neuraid` builds the tip of `NODE_BRANCH` in NeuraiProject/Neurai.
+  The default is `release-0.9.0-Positronic-Beta`. The build passes the Seldon
+  verifier from `depends` to `configure` and checks `SELDON_ARCHIVE` before
+  compiling C++.
+- `wallet-services` builds the tip of `WALLET_SERVICES_BRANCH` in
+  NeuraiProject/neurai-wallet-services (default `main`). The image records
+  the resulting revision in `/app/.source-revision`.
 
-Both follow their branch: each build downloads the branch head from the
-GitHub API (`api.github.com`, a few hundred bytes) and builds exactly that
-commit. Docker keeps the cached image while the head is unchanged, so
-`docker compose up -d --build` rebuilds a service only after a new commit on
-its branch (for the node, a full build, dependencies included). To pin one
-instead, set `NODE_SOURCE_COMMIT` or `WALLET_SERVICES_SOURCE_COMMIT` in
-`docker/.env`.
+Testnet uses `Dockerfile.testnet` in both build contexts. BuildKit resolves
+the branches on each build with Dockerfile frontend 1.18 or later. To update
+an existing `docker/.env`, change `NODE_BRANCH=DePIN-Test` to
+`NODE_BRANCH=release-0.9.0-Positronic-Beta`. The old `NODE_SOURCE_COMMIT`
+and `WALLET_SERVICES_SOURCE_COMMIT` settings are ignored on testnet.
+From `docker/`, run `docker compose up -d --build` and check
+`docker compose exec neuraid neurai-cli -datadir=/data getblockchaininfo`.
+Seldon activates at block 10. A node upgrading from DePIN-Test on this
+same chain may require a one-time `-reindex` for the index format change.
 
 All Compose build contexts are local folders. This also works with KudeCP's
 Compose validation: select `docker/docker-compose.yml` and enter the values
-from `docker/.env.example` in the app's variables. The source commit is a
-build argument, rather than a variable in a remote context URL.
+from `docker/.env.example` in the app's variables. Compose passes branch names as build arguments.
 
 ### Requirements
 - Docker and Docker Compose v2 (`docker compose`).
@@ -292,7 +290,7 @@ docker compose up -d --build
 ```
 
 The first build takes a while because `neuraid` is compiled from source
-(branch `DePIN-Test`). Subsequent rebuilds reuse Docker layer cache.
+from the selected branch. Subsequent builds reuse Docker layers.
 
 Once the `neuraid` healthcheck passes, wallet-services and the explorer will
 start automatically.
@@ -353,9 +351,7 @@ other variable is described in the neurai-wallet-services README.
 **Shared values** (`docker/.env`, see `docker/.env.example`): `NODE_RPC_USER`
 and `NODE_RPC_PASSWORD` (used by both the node and wallet-services),
 `EXPLORER_RPC_KEY`, the node's P2P (`NODE_LISTEN`, `NODE_P2P_BIND`), and the
-sources: `NODE_BRANCH` and `NODE_SOURCE_COMMIT`,
-`WALLET_SERVICES_BRANCH` and `WALLET_SERVICES_SOURCE_COMMIT` (an empty commit
-follows the branch).
+source branches `NODE_BRANCH` and `WALLET_SERVICES_BRANCH`.
 
 The node's build stage extracts dependency archives with
 `TAR_OPTIONS=--no-same-owner`. Source files keep the builder's ownership instead
@@ -363,22 +359,15 @@ of the archive author's UID/GID, which may be outside rootless Docker's user
 mapping (for example, protobuf 2.6.1 uses UID 109965). This also applies to the
 Berkeley DB installer; the final runtime image does not inherit this setting.
 
-**Updating to the testnet of 2026-11-05**: the testnet restarted from a new
-genesis (`000000c710413a4265a996d30c86043aedef6a563900f1bc43fea61d5b2dc77d`) and
-requires protocol 70031, so nodes built from earlier commits are refused by its
-peers. The node also refuses to start on the previous chain's data, so the chain
-now lives in a new volume, `neurai_data_20261105`, and syncs from scratch. If
-your `.env` sets `NODE_SOURCE_COMMIT` or `WALLET_SERVICES_SOURCE_COMMIT`, update
-them to the values in `.env.example` (wallet-services must pin the new genesis
-too), then run `docker compose up -d --build`. Once the node is synced, the old
-volume can be removed with `docker volume rm docker_neurai_data` (Compose names
-it after the folder, `docker`, unless you set a project name).
+**Updating from the previous testnet**. The reset on 2026-11-05 changed the
+genesis to `000000c710413a4265a996d30c86043aedef6a563900f1bc43fea61d5b2dc77d`.
+The node uses the separate volume `neurai_data_20261105` for this chain.
+Check the genesis before reusing a data directory. Nodes require protocol
+70031 at the first handshake and 70032 from block 10.
 
-**Updating from the rpc-proxy stack**: the `rpc-proxy` service is gone, and its
-container still holds port 19999 until removed. Add `EXPLORER_RPC_KEY`, update
-`NODE_SOURCE_COMMIT` in your `.env` (a value there overrides the new default;
-`PROXY_SOURCE_COMMIT` is no longer used) and run
-`docker compose up -d --build --remove-orphans` once.
+**Updating from the rpc-proxy stack**. The retired `rpc-proxy` container
+can still occupy port 19999. Set `EXPLORER_RPC_KEY`, check the branch values
+above and run `docker compose up -d --build --remove-orphans` once.
 
 ### Mainnet
 

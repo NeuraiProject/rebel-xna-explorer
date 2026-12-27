@@ -1,0 +1,37 @@
+# syntax=docker/dockerfile:1.18
+# A local context for Compose; source code is fetched only inside the build.
+FROM node:22-slim AS source
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    git \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /upstream
+ARG BRANCH=main
+ADD --keep-git-dir=true https://github.com/NeuraiProject/neurai-wallet-services.git?branch=${BRANCH} /upstream
+RUN git rev-parse HEAD > .source-revision && rm -rf .git
+
+# Runtime matches the upstream Dockerfile (docker/wallet-services/Dockerfile).
+FROM node:22-slim
+ENV NODE_ENV=production
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    openssl \
+ && rm -rf /var/lib/apt/lists/*
+
+ARG BRANCH=main
+LABEL org.opencontainers.image.source="https://github.com/NeuraiProject/neurai-wallet-services" \
+      org.opencontainers.image.ref.name="${BRANCH}"
+
+WORKDIR /app
+COPY --from=source /upstream/package.json /upstream/package-lock.json ./
+RUN npm ci --omit=dev
+
+COPY --from=source /upstream/ ./
+COPY --from=source /upstream/docker/wallet-services/entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
+
+EXPOSE 19020
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

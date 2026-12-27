@@ -2,14 +2,10 @@ services:
   neuraid:
     build:
       context: ./node
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.testnet
       args:
-        BRANCH: "${NODE_BRANCH:-DePIN-Test}"
-        # Empty: the latest commit of BRANCH. Every `docker compose up -d --build`
-        # checks the branch and rebuilds the node only when it has a new commit.
-        # Set it to a commit to pin the node instead. Either way the chain must
-        # keep matching NEURAI_EXPECTED_GENESIS below.
-        SOURCE_COMMIT: "${NODE_SOURCE_COMMIT:-}"
+        # Always build from the selected branch. The reset testnet uses Seldon from block 10.
+        BRANCH: "${NODE_BRANCH:-release-0.9.0-Positronic-Beta}"
     container_name: neurai-testnet-node
     restart: unless-stopped
 
@@ -81,12 +77,9 @@ services:
     build:
       # Keep the Compose context local; the Dockerfile fetches the sources.
       context: ./wallet-services
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.testnet
       args:
         BRANCH: "${WALLET_SERVICES_BRANCH:-main}"
-        # Empty: the latest commit of BRANCH, rebuilt only when it has a new
-        # commit. A full 40-character lowercase commit pins it instead.
-        SOURCE_COMMIT: "${WALLET_SERVICES_SOURCE_COMMIT:-}"
     container_name: neurai-testnet-wallet-services
     restart: unless-stopped
 
@@ -106,7 +99,7 @@ services:
       PROXY_WSS_TLS_ENABLED: "false"
       PROXY_SERVICE_ID: "neurai-explorer-testnet"
       PROXY_HTTP_ENVIRONMENT: "Neurai Testnet"
-      # Testnet genesis of the DePIN-Test branch: a node on another chain is
+      # Testnet genesis of the Positronic branch: a node on another chain is
       # never used.
       NEURAI_NETWORK: "testnet"
       NEURAI_EXPECTED_GENESIS: "000000c710413a4265a996d30c86043aedef6a563900f1bc43fea61d5b2dc77d"
@@ -121,7 +114,7 @@ services:
       # block (cached), however many pages ask.
       PROXY_HTTP_CLIENTS: '[{"name":"explorer","key":"${EXPLORER_RPC_KEY:-change-this-explorer-key}","extra_methods":["gettxoutsetinfo"]}]'
       # Off: the limit on reads that flush the node's state is for mainnet
-      # nodes still on v1.0.6. The node built here (DePIN-Test) flushes those
+      # nodes still on v1.0.6. The Positronic node flushes those
       # reads at most once per chain state.
       PROXY_FLUSHING_READS_PER_SECOND: "0"
 
